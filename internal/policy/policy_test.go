@@ -87,6 +87,8 @@ func TestNarrowFailsClosed(t *testing.T) {
 	started := nearai.ComposeManagerAction{"action": "compose_manager_started", "image": "nearaidev/compose-manager@sha256:00"}
 	certbot := nearai.ComposeManagerAction{"action": "compose_up", "file": "prod/util-renew-certificate.yaml", "services": []string{"certbot-renew"}}
 	proxy := nearai.ComposeManagerAction{"action": "compose_up", "file": "prod/x.yaml", "services": []string{"proxy-x"}}
+	downProxy := nearai.ComposeManagerAction{"action": "compose_down", "file": "prod/x.yaml", "services": []string{"proxy-x"}}
+	downAll := nearai.ComposeManagerAction{"action": "compose_down", "file": "prod/x.yaml"}
 	tests := []struct {
 		name string
 		d    nearai.MeasuredDeployment
@@ -95,6 +97,9 @@ func TestNarrowFailsClosed(t *testing.T) {
 		{"no compose manager", nearai.MeasuredDeployment{}, ErrNoComposeManager},
 		{"no proxy deployment", deployment([]nearai.ComposeManagerAction{started, certbot}), ErrNoProxyDeployment},
 		{"no manager start", deployment([]nearai.ComposeManagerAction{proxy}), ErrNoManagerStart},
+		{"proxy before manager start", deployment([]nearai.ComposeManagerAction{proxy, started, certbot}), ErrNoProxyDeployment},
+		{"proxy brought down by service", deployment([]nearai.ComposeManagerAction{started, proxy, downProxy}), ErrNoProxyDeployment},
+		{"proxy brought down with file", deployment([]nearai.ComposeManagerAction{started, proxy, downAll}), ErrNoProxyDeployment},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -102,5 +107,22 @@ func TestNarrowFailsClosed(t *testing.T) {
 				t.Errorf("err = %v, want %v", err, tt.want)
 			}
 		})
+	}
+}
+
+func TestNarrowIgnoresUnrelatedDownAndSelectsRedeploy(t *testing.T) {
+	started := nearai.ComposeManagerAction{"action": "compose_manager_started", "image": "nearaidev/compose-manager@sha256:00"}
+	oldProxy := nearai.ComposeManagerAction{"action": "compose_up", "file": "prod/x.yaml", "commit": "old", "services": []string{"proxy-x"}}
+	downOld := nearai.ComposeManagerAction{"action": "compose_down", "file": "prod/x.yaml", "services": []string{"proxy-x"}}
+	newProxy := nearai.ComposeManagerAction{"action": "compose_up", "file": "prod/x.yaml", "commit": "new", "services": []string{"proxy-x"}}
+	downOther := nearai.ComposeManagerAction{"action": "compose_down", "file": "prod/other.yaml"}
+	downNonProxy := nearai.ComposeManagerAction{"action": "compose_down", "file": "prod/x.yaml", "services": []string{"nginx"}}
+
+	_, got, err := Narrow(deployment([]nearai.ComposeManagerAction{started, oldProxy, downOld, newProxy, downOther, downNonProxy}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Commit != "new" {
+		t.Errorf("commit = %q, want new", got.Commit)
 	}
 }

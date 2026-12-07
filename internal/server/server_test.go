@@ -22,13 +22,14 @@ const model = "z-ai/glm-5.3-flash"
 
 // fakeUpstream stands in for the verified NEAR path.
 type fakeUpstream struct {
-	mu       sync.Mutex
-	ready    error
-	healthy  bool
-	respond  func(*http.Request) (*http.Response, error)
-	requests []*http.Request
-	bodies   []string
-	receipts chan string
+	mu            sync.Mutex
+	ready         error
+	healthy       bool
+	respond       func(*http.Request) (*http.Response, error)
+	verifyReceipt func(context.Context, string) (string, error)
+	requests      []*http.Request
+	bodies        []string
+	receipts      chan string
 }
 
 func newFake() *fakeUpstream {
@@ -46,7 +47,10 @@ func (f *fakeUpstream) RoundTrip(r *http.Request) (*http.Response, error) {
 	f.mu.Unlock()
 	return f.respond(r)
 }
-func (f *fakeUpstream) VerifyReceipt(_ context.Context, id string) (string, error) {
+func (f *fakeUpstream) VerifyReceipt(ctx context.Context, id string) (string, error) {
+	if f.verifyReceipt != nil {
+		return f.verifyReceipt(ctx, id)
+	}
 	f.receipts <- id
 	return "provider_tee", nil
 }
@@ -171,7 +175,7 @@ func TestStreamingRelaysEventsAsTheyArrive(t *testing.T) {
 	case <-time.After(2 * time.Second):
 		t.Error("receipt not verified after stream")
 	}
-	s.WaitReceipts()
+	s.WaitReceipts(context.Background())
 }
 
 func TestRefusals(t *testing.T) {
@@ -236,7 +240,7 @@ func TestUpstreamErrorStatusIsRelayedWithoutReceipt(t *testing.T) {
 	if resp.StatusCode != 429 {
 		t.Errorf("status %d", resp.StatusCode)
 	}
-	s.WaitReceipts()
+	s.WaitReceipts(context.Background())
 	if len(f.receipts) != 0 {
 		t.Error("receipt checked for error response")
 	}
@@ -315,5 +319,117 @@ func TestAllowedHosts(t *testing.T) {
 	}
 	if got := allowedHosts("192.168.1.5:3302"); !got["192.168.1.5:3302"] || got["localhost:3302"] {
 		t.Errorf("non-loopback bind: %v", got)
+	}
+}
+
+func TestCrossOriginAndNonJSONRejected(t *testing.T) {
+	f := newFake()
+	_, ts := newServer(t, f)
+
+	tests := []struct {
+		name   string
+		header []string
+		status int
+		code   string
+	}{
+		{"foreign origin", []string{"Origin", "https://evil.example"}, 403, "origin_not_allowed"},
+		{"null origin", []string{"Origin", "null"}, 403, "origin_not_allowed"},
+		{"cross-site fetch metadata", []string{"Sec-Fetch-Site", "cross-site"}, 403, "origin_not_allowed"},
+		{"text/plain body", []string{"Content-Type", "text/plain"}, 415, "unsupported_media_type"},
+		{"form body", []string{"Content-Type", "application/x-www-form-urlencoded"}, 415, "unsupported_media_type"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			resp := post(t, ts, "/v1/chat/completions", chatBody(""), tt.header...)
+			if resp.StatusCode != tt.status || errorCode(t, resp) != tt.code {
+				t.Errorf("status %d, want %d (%s)", resp.StatusCode, tt.status, tt.code)
+			}
+		})
+	}
+	if f.calls() != 0 {
+		t.Errorf("refused browser requests reached upstream (%d calls)", f.calls())
+	}
+
+	// Same-origin with application/json + charset is accepted.
+	resp := post(t, ts, "/v1/chat/completions", chatBody(""),
+		"Origin", ts.URL,
+		"Content-Type", "application/json; charset=utf-8",
+	)
+	if resp.StatusCode != 200 {
+		t.Errorf("same-origin json status %d, want 200", resp.StatusCode)
+	}
+}
+
+type failWriter struct {
+	header http.Header
+	writes int
+	err    error
+}
+
+func (w *failWriter) Header() http.Header {
+	if w.header == nil {
+		w.header = http.Header{}
+	}
+	return w.header
+}
+func (w *failWriter) WriteHeader(int) {}
+func (w *failWriter) Write(p []byte) (int, error) {
+	w.writes++
+	return 0, w.err
+}
+
+func TestRelayStopsOnClientWriteError(t *testing.T) {
+	pr, pw := io.Pipe()
+	defer pw.Close()
+	defer pr.Close()
+
+	go func() {
+		fmt.Fprint(pw, "data: {\"id\":\"chatcmpl-1\"}\n\n")
+		// Keep the pipe open; relay must stop after the write error rather than blocking on the next read.
+	}()
+
+	resp := &http.Response{
+		StatusCode: 200,
+		Header:     http.Header{"Content-Type": {"text/event-stream"}},
+		Body:       pr,
+	}
+	w := &failWriter{err: errors.New("broken pipe")}
+	id, err := relay(w, resp)
+	if !errors.Is(err, w.err) {
+		t.Fatalf("err = %v, want %v", err, w.err)
+	}
+	if id != "chatcmpl-1" || w.writes != 1 {
+		t.Errorf("id=%q writes=%d, want chatcmpl-1 and 1 write", id, w.writes)
+	}
+}
+
+func TestWaitReceiptsHonorsShutdownDeadline(t *testing.T) {
+	f := newFake()
+	started := make(chan struct{})
+	canceled := make(chan struct{})
+	f.verifyReceipt = func(ctx context.Context, _ string) (string, error) {
+		close(started)
+		<-ctx.Done()
+		close(canceled)
+		return "", ctx.Err()
+	}
+	s, ts := newServer(t, f)
+	resp := post(t, ts, "/v1/chat/completions", chatBody(""))
+	if resp.StatusCode != 200 {
+		t.Fatalf("status %d", resp.StatusCode)
+	}
+	<-started
+
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
+	defer cancel()
+	start := time.Now()
+	s.WaitReceipts(ctx)
+	if elapsed := time.Since(start); elapsed > time.Second {
+		t.Errorf("WaitReceipts took %v, want prompt exit on deadline", elapsed)
+	}
+	select {
+	case <-canceled:
+	case <-time.After(time.Second):
+		t.Error("in-flight receipt check was not canceled when shutdown deadline expired")
 	}
 }

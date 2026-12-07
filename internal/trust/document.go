@@ -51,7 +51,7 @@ func node(a nearai.VerifiedAttestation) Node {
 		AdvisoryIDs:      a.AdvisoryIDs,
 		SigningPublicKey: a.SigningPublicKey,
 		TLSFingerprint:   a.SPKIFingerprint,
-		GPUEvidence:      a.GPUEvidence != "",
+		GPUEvidence:      a.GPUEvidence == "verified",
 	}
 }
 

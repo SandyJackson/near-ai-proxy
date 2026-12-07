@@ -39,29 +39,52 @@ type Deployment struct {
 }
 
 // Narrow returns a copy of d whose action log holds only the latest
-// compose_manager_started action and the latest compose_up that deployed an
-// inference-proxy service, plus a description of that deployment. It fails
-// closed when either action is missing.
+// compose_manager_started action and the latest active compose_up in that
+// manager epoch that deployed an inference-proxy service, plus a description
+// of that deployment. It fails closed when either action is missing or when
+// every proxy deployment in the current epoch was later brought down.
 func Narrow(d nearai.MeasuredDeployment) (nearai.MeasuredDeployment, Deployment, error) {
 	if d.ComposeManager == nil {
 		return d, Deployment{}, ErrNoComposeManager
 	}
 	var started, deployed nearai.ComposeManagerAction
+	downAll := map[string]bool{}
+	downSvc := map[string]map[string]bool{}
 	for _, a := range slices.Backward(d.ComposeManager.Actions) {
 		switch a["action"] {
 		case "compose_manager_started":
-			if started == nil {
-				started = a
+			started = a
+			goto done
+		case "compose_down":
+			if deployed != nil {
+				continue
+			}
+			file := str(a, "file")
+			svcs := services(a)
+			if len(svcs) == 0 {
+				downAll[file] = true
+			} else {
+				if downSvc[file] == nil {
+					downSvc[file] = map[string]bool{}
+				}
+				for _, s := range svcs {
+					downSvc[file][s] = true
+				}
 			}
 		case "compose_up":
-			if deployed == nil && deploysProxy(a) {
+			if deployed != nil {
+				continue
+			}
+			file := str(a, "file")
+			if downAll[file] {
+				continue
+			}
+			if deploysActiveProxy(a, downSvc[file]) {
 				deployed = a
 			}
 		}
-		if started != nil && deployed != nil {
-			break
-		}
 	}
+done:
 	if started == nil {
 		return d, Deployment{}, ErrNoManagerStart
 	}
@@ -81,8 +104,12 @@ func Narrow(d nearai.MeasuredDeployment) (nearai.MeasuredDeployment, Deployment,
 }
 
 func deploysProxy(a nearai.ComposeManagerAction) bool {
+	return deploysActiveProxy(a, nil)
+}
+
+func deploysActiveProxy(a nearai.ComposeManagerAction, down map[string]bool) bool {
 	return slices.ContainsFunc(services(a), func(s string) bool {
-		return strings.HasPrefix(s, ProxyServicePrefix)
+		return strings.HasPrefix(s, ProxyServicePrefix) && !down[s]
 	})
 }
 

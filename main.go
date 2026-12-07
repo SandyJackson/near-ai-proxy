@@ -144,7 +144,7 @@ func runServe(ctx context.Context, cfg config.Config, log *slog.Logger) error {
 	shutdownCtx, cancel := context.WithTimeout(context.Background(), cfg.ShutdownTimeout)
 	defer cancel()
 	err = srv.Shutdown(shutdownCtx)
-	handler.WaitReceipts()
+	handler.WaitReceipts(shutdownCtx)
 	return err
 }
 

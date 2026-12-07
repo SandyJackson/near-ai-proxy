@@ -52,7 +52,7 @@ Endpoints:
 | `GET /verification-document` | Current verification state per model |
 | `GET /healthz` | 200 when every model has a current verification, else 503 |
 
-Everything else returns 404. Requests whose `Host` header isn't the loopback listen address are refused, which blocks DNS-rebinding attacks from web pages.
+Everything else returns 404. Requests with a non-loopback `Host` header, a foreign `Origin` (or `Sec-Fetch-Site: cross-site`), or a non-`application/json` `Content-Type` on chat completions are refused, blocking DNS-rebinding and cross-origin requests from web pages.
 
 ## Limits and trust assumptions
 

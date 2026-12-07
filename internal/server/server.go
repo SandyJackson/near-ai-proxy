@@ -12,8 +12,10 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"mime"
 	"net"
 	"net/http"
+	"net/url"
 	"slices"
 	"strings"
 	"sync"
@@ -46,19 +48,30 @@ type Options struct {
 }
 
 type Server struct {
-	up       Upstream
-	opts     Options
-	log      *slog.Logger
-	allowed  map[string]bool
-	mux      *http.ServeMux
-	receipts sync.WaitGroup
+	up             Upstream
+	opts           Options
+	log            *slog.Logger
+	allowed        map[string]bool
+	mux            *http.ServeMux
+	receiptBase    context.Context
+	cancelReceipts context.CancelFunc
+	receipts       sync.WaitGroup
 }
 
 func New(up Upstream, o Options) *Server {
 	if o.Logger == nil {
 		o.Logger = slog.Default()
 	}
-	s := &Server{up: up, opts: o, log: o.Logger, allowed: allowedHosts(o.Listen), mux: http.NewServeMux()}
+	receiptBase, cancelReceipts := context.WithCancel(context.Background())
+	s := &Server{
+		up:             up,
+		opts:           o,
+		log:            o.Logger,
+		allowed:        allowedHosts(o.Listen),
+		mux:            http.NewServeMux(),
+		receiptBase:    receiptBase,
+		cancelReceipts: cancelReceipts,
+	}
 	s.mux.HandleFunc("POST /v1/chat/completions", s.chat)
 	s.mux.HandleFunc("GET /v1/models", s.models)
 	s.mux.HandleFunc("GET /verification-document", s.document)
@@ -75,14 +88,53 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusForbidden, "host_not_allowed", "Host header does not match the proxy's listen address")
 		return
 	}
+	if !s.originAllowed(r) {
+		writeError(w, http.StatusForbidden, "origin_not_allowed", "cross-origin browser requests are not allowed")
+		return
+	}
 	s.mux.ServeHTTP(w, r)
 }
 
-// WaitReceipts blocks until in-flight receipt checks finish, for shutdown.
-func (s *Server) WaitReceipts() { s.receipts.Wait() }
+func (s *Server) originAllowed(r *http.Request) bool {
+	if strings.EqualFold(r.Header.Get("Sec-Fetch-Site"), "cross-site") {
+		return false
+	}
+	origin := r.Header.Get("Origin")
+	if origin == "" {
+		return true
+	}
+	u, err := url.Parse(origin)
+	return err == nil &&
+		(u.Scheme == "http" || u.Scheme == "https") &&
+		u.User == nil && u.Path == "" && u.RawQuery == "" && u.Fragment == "" &&
+		s.allowed[strings.ToLower(u.Host)]
+}
+
+// WaitReceipts waits until in-flight receipt checks finish or ctx is done.
+// If ctx expires first, outstanding receipt checks are canceled.
+func (s *Server) WaitReceipts(ctx context.Context) {
+	defer s.cancelReceipts()
+	if ctx.Err() != nil {
+		return
+	}
+	done := make(chan struct{})
+	go func() {
+		s.receipts.Wait()
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-ctx.Done():
+	}
+}
 
 func (s *Server) chat(w http.ResponseWriter, r *http.Request) {
 	start := time.Now()
+	mediaType, _, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
+	if err != nil || mediaType != "application/json" {
+		writeError(w, http.StatusUnsupportedMediaType, "unsupported_media_type", "Content-Type must be application/json")
+		return
+	}
 	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxRequestBytes))
 	if err != nil {
 		writeError(w, http.StatusBadRequest, "invalid_request", "request body is unreadable or larger than 16 MiB")
@@ -154,7 +206,9 @@ func (s *Server) upstreamError(w http.ResponseWriter, model string, err error) {
 func relay(w http.ResponseWriter, resp *http.Response) (string, error) {
 	if !strings.HasPrefix(resp.Header.Get("Content-Type"), "text/event-stream") {
 		b, err := io.ReadAll(resp.Body)
-		w.Write(b)
+		if _, werr := w.Write(b); err == nil && werr != nil {
+			err = werr
+		}
 		var c struct {
 			ID string `json:"id"`
 		}
@@ -173,8 +227,12 @@ func relay(w http.ResponseWriter, resp *http.Response) (string, error) {
 		if id == "" {
 			id = eventID(line)
 		}
-		w.Write(line)
-		w.Write([]byte("\n"))
+		if _, err := w.Write(line); err != nil {
+			return id, err
+		}
+		if _, err := w.Write([]byte("\n")); err != nil {
+			return id, err
+		}
 		if len(line) == 0 && flusher != nil {
 			flusher.Flush()
 		}
@@ -200,7 +258,7 @@ func eventID(line []byte) string {
 }
 
 func (s *Server) checkReceipt(id string) {
-	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	ctx, cancel := context.WithTimeout(s.receiptBase, time.Minute)
 	defer cancel()
 	kind, err := s.up.VerifyReceipt(ctx, id)
 	if err != nil {

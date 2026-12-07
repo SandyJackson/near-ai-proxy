@@ -82,6 +82,9 @@ func New(o Options) (*Trust, error) {
 		E2EEVersion:      nearai.E2EEVersion4,
 		AttestationTTL:   &ttl,
 		DeploymentPolicy: t.admit,
+		ModelVerification: nearai.VerificationOptions{
+			Policy: nearai.AttestationPolicy{RequireGPUEvidence: true},
+		},
 	})
 	if err != nil {
 		return nil, err
