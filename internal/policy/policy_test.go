@@ -89,6 +89,7 @@ func TestNarrowFailsClosed(t *testing.T) {
 	proxy := nearai.ComposeManagerAction{"action": "compose_up", "file": "prod/x.yaml", "services": []string{"proxy-x"}}
 	downProxy := nearai.ComposeManagerAction{"action": "compose_down", "file": "prod/x.yaml", "services": []string{"proxy-x"}}
 	downAll := nearai.ComposeManagerAction{"action": "compose_down", "file": "prod/x.yaml"}
+	fullUp := nearai.ComposeManagerAction{"action": "compose_up", "file": "prod/x.yaml"}
 	tests := []struct {
 		name string
 		d    nearai.MeasuredDeployment
@@ -100,6 +101,7 @@ func TestNarrowFailsClosed(t *testing.T) {
 		{"proxy before manager start", deployment([]nearai.ComposeManagerAction{proxy, started, certbot}), ErrNoProxyDeployment},
 		{"proxy brought down by service", deployment([]nearai.ComposeManagerAction{started, proxy, downProxy}), ErrNoProxyDeployment},
 		{"proxy brought down with file", deployment([]nearai.ComposeManagerAction{started, proxy, downAll}), ErrNoProxyDeployment},
+		{"proxy superseded by full-file compose_up", deployment([]nearai.ComposeManagerAction{started, proxy, fullUp}), ErrNoProxyDeployment},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

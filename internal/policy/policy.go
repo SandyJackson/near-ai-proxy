@@ -79,6 +79,12 @@ func Narrow(d nearai.MeasuredDeployment) (nearai.MeasuredDeployment, Deployment,
 			if downAll[file] {
 				continue
 			}
+			if len(services(a)) == 0 {
+				// Full-file compose_up replaces every service in file; fail closed
+				// rather than falling back to an earlier deployment of the same file.
+				downAll[file] = true
+				continue
+			}
 			if deploysActiveProxy(a, downSvc[file]) {
 				deployed = a
 			}

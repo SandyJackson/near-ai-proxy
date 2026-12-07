@@ -41,8 +41,9 @@ type Options struct {
 	Provenance string // ProvenanceEnforce or ProvenanceLog
 	Checker    *provenance.Checker
 	// TTL is how long a verification is trusted. Refresh runs at 80% of it.
-	TTL    time.Duration
-	Logger *slog.Logger
+	TTL             time.Duration
+	DisableReceipts bool
+	Logger          *slog.Logger
 }
 
 // Trust is safe for concurrent use.
@@ -76,11 +77,17 @@ func New(o Options) (*Trust, error) {
 		t.models[m] = &modelState{}
 	}
 	ttl := o.TTL
+	var responseTTL *time.Duration
+	if o.DisableReceipts {
+		zero := time.Duration(0)
+		responseTTL = &zero
+	}
 	client, err := nearai.NewInferenceClient(nearai.InferenceOptions{
 		ClientOptions:    nearai.ClientOptions{APIKey: o.APIKey},
 		E2EE:             true,
 		E2EEVersion:      nearai.E2EEVersion4,
 		AttestationTTL:   &ttl,
+		ResponseTTL:      responseTTL,
 		DeploymentPolicy: t.admit,
 		ModelVerification: nearai.VerificationOptions{
 			Policy: nearai.AttestationPolicy{RequireGPUEvidence: true},

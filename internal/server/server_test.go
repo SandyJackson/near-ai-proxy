@@ -433,3 +433,40 @@ func TestWaitReceiptsHonorsShutdownDeadline(t *testing.T) {
 		t.Error("in-flight receipt check was not canceled when shutdown deadline expired")
 	}
 }
+
+type errReader struct {
+	first string
+	sent  bool
+	err   error
+}
+
+func (r *errReader) Read(p []byte) (int, error) {
+	if !r.sent {
+		r.sent = true
+		return copy(p, r.first), nil
+	}
+	return 0, r.err
+}
+
+func TestRelayErrorAbortsResponse(t *testing.T) {
+	f := newFake()
+	f.respond = func(*http.Request) (*http.Response, error) {
+		return &http.Response{
+			StatusCode: 200,
+			Header:     http.Header{"Content-Type": {"text/event-stream"}},
+			Body: io.NopCloser(&errReader{
+				first: "data: {\"id\":\"chatcmpl-abort\"}\n\n",
+				err:   errors.New("decrypt failed"),
+			}),
+		}, nil
+	}
+	s, ts := newServer(t, f)
+	resp := post(t, ts, "/v1/chat/completions", chatBody(`,"stream":true`))
+	if _, err := io.ReadAll(resp.Body); err == nil {
+		t.Error("expected transport error after aborted stream, got clean EOF")
+	}
+	s.WaitReceipts(context.Background())
+	if len(f.receipts) != 0 {
+		t.Error("receipt checked for aborted stream")
+	}
+}

@@ -76,12 +76,13 @@ func main() {
 
 func newTrust(cfg config.Config, log *slog.Logger) (*trust.Trust, error) {
 	return trust.New(trust.Options{
-		APIKey:     cfg.APIKey,
-		Models:     cfg.Models,
-		Provenance: cfg.Provenance,
-		Checker:    provenance.NewChecker(provenance.SDKVerifier(cfg.GitHubToken), cfg.CacheDir, cfg.ProvenanceTTL),
-		TTL:        cfg.AttestationTTL,
-		Logger:     log,
+		APIKey:          cfg.APIKey,
+		Models:          cfg.Models,
+		Provenance:      cfg.Provenance,
+		Checker:         provenance.NewChecker(provenance.SDKVerifier(cfg.GitHubToken), cfg.CacheDir, cfg.ProvenanceTTL),
+		TTL:             cfg.AttestationTTL,
+		DisableReceipts: cfg.Receipts != "log",
+		Logger:          log,
 	})
 }
 

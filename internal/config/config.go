@@ -48,7 +48,7 @@ func Parse(cmd string, args []string, getenv func(string) string, output io.Writ
 	fs.StringVar(&models, "models", env("NEAR_PROXY_MODELS", "z-ai/glm-5.3-flash"), "comma-separated allowlist of NEAR TEE models [NEAR_PROXY_MODELS]")
 	fs.StringVar(&c.Provenance, "provenance", env("NEAR_PROXY_PROVENANCE", "enforce"), "image provenance check: enforce or log [NEAR_PROXY_PROVENANCE]")
 	fs.StringVar(&c.Receipts, "receipts", env("NEAR_PROXY_RECEIPTS", "log"), "verify signed response receipts: log or off [NEAR_PROXY_RECEIPTS]")
-	fs.StringVar(&c.CacheDir, "cache-dir", env("NEAR_PROXY_CACHE_DIR", cacheDir), "provenance cache directory; empty disables it [NEAR_PROXY_CACHE_DIR]")
+	fs.StringVar(&c.CacheDir, "cache-dir", env("NEAR_PROXY_CACHE_DIR", cacheDir), `provenance cache directory; pass -cache-dir "" to disable [NEAR_PROXY_CACHE_DIR]`)
 	fs.StringVar(&c.LogFormat, "log-format", env("NEAR_PROXY_LOG_FORMAT", "text"), "log format: text or json [NEAR_PROXY_LOG_FORMAT]")
 	fs.StringVar(&keyFile, "api-key-file", env("NEARAI_API_KEY_FILE", ""), "file containing the NEAR AI API key; NEARAI_API_KEY takes precedence [NEARAI_API_KEY_FILE]")
 	fs.DurationVar(&c.AttestationTTL, "attestation-ttl", time.Hour, "how long a verification is trusted; refreshed at 80%")

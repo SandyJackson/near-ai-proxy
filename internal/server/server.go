@@ -184,7 +184,7 @@ func (s *Server) chat(w http.ResponseWriter, r *http.Request) {
 		"duration", time.Since(start).Round(time.Millisecond))
 	if relayErr != nil {
 		s.log.Warn("response relay ended early", "model", req.Model, "id", id, "err", relayErr)
-		return
+		panic(http.ErrAbortHandler)
 	}
 	if s.opts.Receipts && id != "" && resp.StatusCode < 300 {
 		s.receipts.Go(func() { s.checkReceipt(id) })
